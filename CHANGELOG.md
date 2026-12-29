@@ -1,5 +1,38 @@
 # Changelog
 
+## [4.1.0](https://github.com/mr-devboy/dtek-schedule/compare/v4.0.1...v4.1.0) (2026-12-21)
+
+
+### Features
+
+* delete service message after pinning ([51b95ca](https://github.com/mr-devboy/dtek-schedule/commit/51b95cac5fb5c1dbba253004b97a07468e0aacf0))
+
+## [4.0.1](https://github.com/mr-devboy/dtek-schedule/compare/v4.0.0...v4.0.1) (2026-12-18)
+
+
+### Documentation
+
+* align README wording for pinning and strikethrough ([ef03010](https://github.com/mr-devboy/dtek-schedule/commit/ef03010d40b39abbf60d2e97adfa570bcccf59c3))
+
+## [4.0.0](https://github.com/mr-devboy/dtek-schedule/compare/v3.0.2...v4.0.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* the bot pins each new schedule message and unpins its previous one, and Telegram adds a service message for every pin. Set the TELEGRAM_PIN_MESSAGE variable to false to turn pinning off.
+* when the schedule changes, the bot sends a new message with outdated intervals struck through instead of replying to the previous one. The state file stores `schedule` instead of `body`, so the first run after the update sends a new message.
+
+### Features
+
+* pin the latest schedule message ([d2e7b56](https://github.com/mr-devboy/dtek-schedule/commit/d2e7b5676a7cde5c222d72bfde3105063d7be08b))
+* strike through outdated intervals in a new message ([0d570b2](https://github.com/mr-devboy/dtek-schedule/commit/0d570b293cf9b0cd39df931c91230e75dd34cbfa))
+
+
+### Code Refactoring
+
+* extract messenger request and json file helpers ([735a69c](https://github.com/mr-devboy/dtek-schedule/commit/735a69c823f5c431a0bfd1286a37433e572728a3))
+* split helpers into modules ([fc0e9bf](https://github.com/mr-devboy/dtek-schedule/commit/fc0e9bff63afcb0b2ec9ceda5c0bb8f1215dd2f1))
+
 ## [3.0.2](https://github.com/mr-devboy/dtek-schedule/compare/v3.0.1...v3.0.2) (2026-11-24)
 
 

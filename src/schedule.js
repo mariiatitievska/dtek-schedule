@@ -1,16 +1,23 @@
+import { setTimeout as wait } from "node:timers/promises"
+
 import { chromium } from "playwright"
 
 import {
   checkIsNight,
-  createPeriod,
+  createInterval,
+  deleteLastMessage,
   getCurrentTime,
   getNextDay,
   loadLastMessage,
+  loadPinnedMessage,
+  requestMessenger,
   saveLastMessage,
-  deleteLastMessage,
-  useSchedule,
-} from "./helpers.js"
+  savePinnedMessage,
+  sortIntervals,
+  useIntervals,
+} from "./helpers/index.js"
 import {
+  Day,
   DayTitle,
   GROUP,
   hours,
@@ -19,12 +26,15 @@ import {
   SHUTDOWNS_PAGE,
   TELEGRAM_BOT_TOKEN,
   TELEGRAM_CHAT_ID,
+  TELEGRAM_PIN_MESSAGE,
   RETRIES_TIMEOUT,
   RETRIES_MAX_COUNT,
+  SERVICE_MESSAGES_LOOKUP_COUNT,
 } from "./constants.js"
+import { equals, strike, subtract } from "./utils.js"
 
-const getShutdownsData = async ({ attempt = 0 } = {}) => {
-  console.log("🌀 Getting shutdowns data...")
+async function loadShutdownsData({ attempt = 0 } = {}) {
+  console.log("🌀 Loading shutdowns data...")
 
   const browser = await chromium.launch({ headless: true })
 
@@ -42,133 +52,169 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
     }
 
     const data = JSON.parse(match[1])
-    console.log("✅ Getting shutdowns data finished.")
+    console.log("✅ Loading shutdowns data finished.")
     return data
   } catch (error) {
-    console.error(`❌ Getting shutdowns data failed: ${error.message}.`)
+    console.error(`❌ Loading shutdowns data failed: ${error.message}.`)
   } finally {
     await browser.close()
   }
 
   if (attempt < RETRIES_MAX_COUNT) {
-    console.log("🌀 Try getting shutdowns data again...")
-    await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
-    return await getShutdownsData({ attempt: attempt + 1 })
+    console.log("🌀 Try loading shutdowns data again...")
+    await wait(RETRIES_TIMEOUT)
+    return await loadShutdownsData({ attempt: attempt + 1 })
   }
 
   throw Error(
-    `❌ Getting shutdowns data failed after ${RETRIES_MAX_COUNT} retries.`
+    `❌ Loading shutdowns data failed after ${RETRIES_MAX_COUNT} retries.`
   )
 }
 
-function generateSchedule({ data }) {
-  if (!data) return null
+function generateDaySchedule({ day, states }) {
+  if (!states) return null
 
-  console.log("🌀 Generating schedule...")
+  console.log("🌀 Generating day schedule...")
 
   try {
-    const [schedule, setSchedule] = useSchedule([])
+    const [intervals, setIntervals] = useIntervals([])
 
     hours.forEach((hour) => {
-      const state = data[hour + 1]
+      const state = states[hour + 1]
 
       switch (state) {
         case PowerState.ON:
-          setSchedule(createPeriod({ hour, power: true }))
+          setIntervals(createInterval({ hour, power: true }))
           break
 
         case PowerState.OFF:
-          setSchedule(createPeriod({ hour, power: false }))
+          setIntervals(createInterval({ hour, power: false }))
           break
 
         case PowerState.HALF_ON:
-          setSchedule(createPeriod({ hour, endMin: 30, power: true }))
-          setSchedule(createPeriod({ hour, startMin: 30, power: false }))
+          setIntervals(createInterval({ hour, endMin: 30, power: true }))
+          setIntervals(createInterval({ hour, startMin: 30, power: false }))
           break
 
         case PowerState.HALF_OFF:
-          setSchedule(createPeriod({ hour, endMin: 30, power: false }))
-          setSchedule(createPeriod({ hour, startMin: 30, power: true }))
+          setIntervals(createInterval({ hour, endMin: 30, power: false }))
+          setIntervals(createInterval({ hour, startMin: 30, power: true }))
           break
       }
     })
 
-    console.log("✅ Generating schedule finished.")
+    console.log("✅ Generating day schedule finished.")
 
-    return schedule
+    const isShutdownsExists = intervals.some(({ power }) => !power)
+    isShutdownsExists
+      ? console.log(`🪫 Power shutdowns detected: ${day}.`)
+      : console.log(`🔋 No power shutdowns: ${day}.`)
+
+    return {
+      day,
+      intervals: isShutdownsExists
+        ? intervals.filter(({ power }) => !power)
+        : intervals,
+    }
   } catch (error) {
-    throw Error(`❌ Generating schedule failed: ${error.message}.`)
+    throw Error(`❌ Generating day schedule failed: ${error.message}.`)
   }
 }
 
-function generateScheduleText({ title, schedule }) {
-  if (!schedule) return null
+function generateSchedule({ today, data: days = {} }) {
+  console.log("🌀 Generating schedule...")
 
-  const isShutdownsExists = schedule.some(({ power }) => !power)
-  isShutdownsExists
-    ? console.log(`🪫 Power shutdowns detected: ${title}.`)
-    : console.log(`🔋 No power shutdowns: ${title}.`)
-
-  const periods = isShutdownsExists
-    ? schedule
-        .filter(({ power }) => !power)
-        .map(({ begin, end }) => `🪫 <code>${begin} — ${end}</code>`)
-    : schedule.map(({ begin, end }) => `🔋 <code>${begin} — ${end}</code>`)
-
-  return [`<b>${title}:</b>`, ...periods].join("\n")
+  return [
+    generateDaySchedule({
+      day: Day.TODAY,
+      states: days[today]?.[GROUP],
+    }),
+    generateDaySchedule({
+      day: Day.TOMORROW,
+      states:
+        days[
+          getNextDay({
+            day: today,
+            days,
+          })
+        ]?.[GROUP],
+    }),
+  ].filter(Boolean)
 }
 
-function generateMessage({ sections, updatedAt }) {
+function generateDayScheduleText({ day, intervals, previousIntervals = [] }) {
+  const outdatedIntervals = subtract(previousIntervals, intervals).map(
+    (interval) => ({
+      ...interval,
+      outdated: true,
+    })
+  )
+
+  return [
+    `<b>${DayTitle[day]}:</b>`,
+    ...sortIntervals([...outdatedIntervals, ...intervals]).map(
+      ({ begin, end, power, outdated }) => {
+        const icon = power ? "🔋" : "🪫"
+        const range = `${begin} — ${end}`
+
+        return `${icon} <code>${outdated ? strike(range) : range}</code>`
+      }
+    ),
+  ].join("\n")
+}
+
+function generateMessage({ schedule, previousSchedule = [], updatedAt }) {
   console.log("🌀 Generating message...")
 
-  const body = sections.filter(Boolean).join("\n\n")
+  const body = schedule
+    .map(({ day, intervals }) =>
+      generateDayScheduleText({
+        day,
+        intervals,
+        previousIntervals: previousSchedule.find(
+          ({ day: previousDay }) => previousDay === day
+        )?.intervals,
+      })
+    )
+    .join("\n\n")
 
   const footer = [
     `📢 <i>${updatedAt}</i>`,
     `🤖 <i>${getCurrentTime()}</i>`,
   ].join("\n")
 
-  return { body, footer }
+  return [body, footer].join("\n\n")
 }
 
-async function sendNotification({ body, footer, attempt = 0 }) {
+async function sendNotification({ schedule, updatedAt, attempt = 0 }) {
   if (!TELEGRAM_BOT_TOKEN) throw Error("❌ Missing telegram bot token.")
   if (!TELEGRAM_CHAT_ID) throw Error("❌ Missing telegram chat id.")
 
   console.log("🌀 Sending notification...")
 
-  const text = [body, footer].join("\n\n")
-
   const lastMessage = loadLastMessage() || {}
-  const isBodyChanged = lastMessage.body !== body
-  const isEdit = Boolean(lastMessage.message_id) && !isBodyChanged
-  const isReply = Boolean(lastMessage.message_id) && isBodyChanged
+  const isEdit =
+    Boolean(lastMessage.message_id) && equals(lastMessage.schedule, schedule)
+
+  const previousSchedule = isEdit
+    ? lastMessage.previousSchedule
+    : lastMessage.schedule
+  const text = generateMessage({
+    schedule,
+    previousSchedule,
+    updatedAt,
+  })
 
   try {
-    const response = await fetch(
-      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${
-        isEdit ? "editMessageText" : "sendMessage"
-      }`,
+    const data = await requestMessenger(
+      isEdit ? "editMessageText" : "sendMessage",
       {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: TELEGRAM_CHAT_ID,
-          text,
-          parse_mode: "HTML",
-          disable_notification: checkIsNight(),
-          message_id: isEdit ? lastMessage.message_id : undefined,
-          reply_parameters: isReply
-            ? {
-                message_id: lastMessage.message_id,
-                allow_sending_without_reply: true,
-              }
-            : undefined,
-        }),
+        text,
+        parse_mode: "HTML",
+        disable_notification: checkIsNight(),
+        message_id: isEdit ? lastMessage.message_id : undefined,
       }
     )
-
-    const data = await response.json()
 
     if (data.description?.includes("not modified")) {
       console.log("🟡 Notification not changed.")
@@ -179,18 +225,24 @@ async function sendNotification({ body, footer, attempt = 0 }) {
       throw Error(data.description)
     }
 
-    saveLastMessage({ ...data.result, body })
+    saveLastMessage({
+      ...data.result,
+      schedule,
+      previousSchedule,
+    })
 
     console.log("🟢 Notification sent.")
+
+    if (!isEdit) await pinNotification(data.result)
   } catch (error) {
     console.error(`❌ Sending notification failed: ${error.message}.`)
 
     if (attempt < RETRIES_MAX_COUNT) {
       console.log("🌀 Try sending notification again...")
-      await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
+      await wait(RETRIES_TIMEOUT)
       return await sendNotification({
-        body,
-        footer,
+        schedule,
+        updatedAt,
         attempt: attempt + 1,
       })
     }
@@ -201,38 +253,64 @@ async function sendNotification({ body, footer, attempt = 0 }) {
   }
 }
 
+async function pinNotification({ message_id }) {
+  if (!TELEGRAM_PIN_MESSAGE) return
+
+  console.log("🌀 Pinning notification...")
+
+  const pinnedMessage = loadPinnedMessage()
+
+  try {
+    const pinData = await requestMessenger("pinChatMessage", {
+      message_id,
+      disable_notification: true,
+    })
+    if (!pinData.ok) throw Error(pinData.description)
+
+    savePinnedMessage({ message_id })
+
+    if (pinnedMessage) {
+      const unpinData = await requestMessenger("unpinChatMessage", {
+        message_id: pinnedMessage.message_id,
+      })
+      if (!unpinData.ok) throw Error(unpinData.description)
+    }
+
+    await deleteServiceMessages()
+
+    console.log("📌 Notification pinned.")
+  } catch (error) {
+    console.warn(`⚠️ Pinning notification failed: ${error.message}.`)
+  }
+}
+
+async function deleteServiceMessages() {
+  const { result = [] } = await requestMessenger("getUpdates", {
+    offset: -SERVICE_MESSAGES_LOOKUP_COUNT,
+    allowed_updates: ["channel_post"],
+  })
+  for (const { channel_post: post } of result) {
+    if (!post?.pinned_message && !post?.new_chat_title) continue
+    await requestMessenger("deleteMessage", {
+      chat_id: post.chat.id,
+      message_id: post.message_id,
+    })
+  }
+}
+
 async function run() {
-  const data = await getShutdownsData()
+  const data = await loadShutdownsData()
+  const schedule = generateSchedule(data)
 
-  const { today } = data
-  const tomorrow = getNextDay({ data, day: today })
-
-  const todayData = data.data?.[today]?.[GROUP]
-  const tomorrowData = data.data?.[tomorrow]?.[GROUP]
-
-  const todaySchedule = generateSchedule({ data: todayData })
-  const tomorrowSchedule = generateSchedule({ data: tomorrowData })
-
-  if (!todaySchedule && !tomorrowSchedule) {
+  if (!schedule.length) {
     console.log("🔋 No schedule.")
     return
   }
 
-  const todayText = generateScheduleText({
-    title: DayTitle.TODAY,
-    schedule: todaySchedule,
-  })
-  const tomorrowText = generateScheduleText({
-    title: DayTitle.TOMORROW,
-    schedule: tomorrowSchedule,
-  })
-
-  const message = generateMessage({
-    sections: [todayText, tomorrowText],
+  await sendNotification({
+    schedule,
     updatedAt: data.update,
   })
-
-  await sendNotification(message)
 }
 
 run().catch((error) => {
